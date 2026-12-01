@@ -64,7 +64,11 @@ class ScrubTextTestCase(unittest.TestCase):
             with self.subTest(quote=quote):
                 text = f"400 from server. Error: {quote}opaque response\nprivate detail{quote}"
                 self.assertEqual(scrub_text(text), "400 from server. Error: [redacted]")
-        self.assertEqual(scrub_text("ValueError: no provider response"), "ValueError: no provider response")
+        self.assertEqual(
+            scrub_text("""400 from server. Error: '{"body":"secret"}'"""), "400 from server. Error: [redacted]"
+        )
+        for python_error in ("KeyError: 'missing_key'", "ValueError: 'bar'"):
+            self.assertEqual(scrub_text(python_error), python_error)
 
     def test_matrix_identifiers(self) -> None:
         self.assertEqual(scrub_text("room:None, event:None"), "room:None, event:None")
@@ -74,6 +78,7 @@ class ScrubTextTestCase(unittest.TestCase):
             "[redacted-user] [redacted-alias] [redacted-user]",
         )
         self.assertEqual(scrub_text("alice@example.test #fixture localhost"), "alice@example.test #fixture localhost")
+        self.assertEqual(scrub_text("@+15551234567:example.org"), "[redacted-user]")
         self.assertEqual(
             scrub_text(f"{_ROOM} {_EVENT} @test-user:example.test:8448 #fixture:example.test"),
             "[redacted-room] [redacted-event] [redacted-user] [redacted-alias]",

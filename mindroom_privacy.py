@@ -36,7 +36,7 @@ if TYPE_CHECKING:
     from collections.abc import Callable, Iterator
 
 # Stock GcmPushkin appends the upstream response repr after this marker.
-_UPSTREAM_ERROR_BODY = re.compile(r"""Error:\s*['"].*""", re.DOTALL)
+_UPSTREAM_ERROR_BODY = re.compile(r"""(?<![A-Za-z0-9_])Error:\s*['"].*""", re.DOTALL)
 _MATRIX_SERVER = r"(?:[A-Za-z0-9.-]+\.[A-Za-z]{2,}|localhost(?![\w-]|\.\w))(?::\d+)?"
 _REDACTIONS = tuple(
     (re.compile(pattern), replacement)
@@ -51,7 +51,7 @@ _REDACTIONS = tuple(
         (r"(?<![\w.!@#$=+/-])(room|event):(?!None\b)\S+", r"\1:[redacted]"),
         (r"![A-Za-z0-9._=/-]{6,}(?::[A-Za-z0-9.-]+(?::\d+)?)?", "[redacted-room]"),
         (r"\$[A-Za-z0-9._=+/-]{12,}(?::[A-Za-z0-9.-]+(?::\d+)?)?", "[redacted-event]"),
-        (rf"@[A-Za-z0-9._=/-]+:{_MATRIX_SERVER}", "[redacted-user]"),
+        (rf"@[A-Za-z0-9._=+/-]+:{_MATRIX_SERVER}", "[redacted-user]"),
         (rf"#[A-Za-z0-9._=/-]+:{_MATRIX_SERVER}", "[redacted-alias]"),
         (r"(?<![A-Za-z0-9_-])[A-Za-z0-9_-]{8,}:APA91b[A-Za-z0-9_-]{20,}", "[redacted-token]"),
         (r"(?<![A-Za-z0-9_-])[A-Za-z0-9_-]{16,}:[A-Za-z0-9_-]{64,}", "[redacted-token]"),
@@ -164,7 +164,8 @@ class _ActiveDeviceCollector:
     def collect(self) -> Iterator[GaugeMetricFamily]:
         family = GaugeMetricFamily(
             "mindroom_sygnal_active_devices",
-            "Distinct devices receiving pushes in the rolling window (ephemeral RAM-only keyed hash, resets on restart)",
+            "Estimated distinct device registrations targeted in the rolling window "
+            "(bounded ephemeral RAM-only keyed hash, resets on restart)",
             labels=["platform", "window"],
         )
         for platform, (count_24h, count_7d) in self._tracker._counts().items():
