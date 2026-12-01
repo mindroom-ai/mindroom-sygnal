@@ -150,7 +150,7 @@ in
       mkOpt types.bool true
         "Attach mindroom_privacy.PrivacyScrubFilter to Sygnal log handlers to strip tokens, Matrix IDs, and IP addresses.";
     metrics.prometheus = {
-      enable = mkEnableOption "localhost-only Prometheus aggregate metrics endpoint (no user or device identifiers)";
+      enable = mkEnableOption "aggregate Prometheus metrics endpoint, published on host loopback by default (no user or device identifiers)";
       listenAddress =
         mkOpt types.str "127.0.0.1"
           "Host address to bind Sygnal's Prometheus metrics port on.";
