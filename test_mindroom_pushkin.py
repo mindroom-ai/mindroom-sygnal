@@ -1858,6 +1858,47 @@ class MindroomApnsPushkinTestCase(unittest.IsolatedAsyncioTestCase):
         assert stock_msg is not None
         json.dumps(stock_msg, ensure_ascii=False).encode("utf-8")
 
+    async def test_push_metrics_count_dispatches_not_retries_or_drops(self) -> None:
+        event = _raw(event_type=None)
+        badge = {"counts": {"unread": 1}, "devices": [_dev()]}
+        ring = _raw(content=_ring(self.now_ms), tweaks={"sound": "ring"})
+        with patch("mindroom_pushkin.record_push") as record:
+            for kind, raw in (("event", event), ("badge", badge), ("ring", ring)):
+                with self.subTest(kind=kind):
+                    notification = Notification(raw)
+                    await self._dispatch(notification)
+                    record.assert_called_once_with("ios", notification.devices[0].pushkey, kind)
+                    record.reset_mock()
+
+            # The same device is counted again on a new dispatch, but not on retry.
+            responses = iter(("503", "200"))
+            self.send_handler = lambda req: NotificationResult(req.notification_id, next(responses))
+            self.sent[APP_ID].clear()
+            await self._dispatch(Notification(ring), advance=[10])
+            self.assertEqual(len(self.sent[APP_ID]), 2)
+            record.assert_called_once_with("ios", ring["devices"][0]["pushkey"], "ring")
+            record.reset_mock()
+
+            self.sent[APP_ID].clear()
+            await self._dispatch(Notification(_raw(event_type=_REDACTION_EVENT_TYPE)))
+            expired_ring = _raw(content=_ring(self.now_ms - 30_000), tweaks={"sound": "ring"})
+            await self._dispatch(Notification(expired_ring))
+            # Still live at payload build, expired when the first APNs request would start.
+            ring = _raw(content=_ring(self.now_ms), tweaks={"sound": "ring"})
+            with patch.object(mindroom_pushkin, "now_ms", side_effect=(self.now_ms, self.now_ms + 30_000)):
+                await self._dispatch(Notification(ring))
+            self.assertEqual(self.sent[APP_ID], [])
+            record.assert_not_called()
+
+    async def test_caller_ring_field_event_id_only_is_counted_as_event(self) -> None:
+        caller_ring = {"expires_at": self.now_ms + 30_000}
+        raw = _raw(event_type=None, default_payload={RING_PAYLOAD_KEY: caller_ring})
+        with patch("mindroom_pushkin.record_push") as record:
+            payload = await self._send(raw)
+        self.assertIsNotNone(payload)
+        self.assertEqual(payload[RING_PAYLOAD_KEY], caller_ring)
+        record.assert_called_once_with("ios", raw["devices"][0]["pushkey"], "event")
+
     async def test_expiry_and_retries(self) -> None:
         # 1. Expired at payload build time -> returns None (skips truncation, no BodyTooLong)
         oversized = {"aps": {"sound": "default"}, "pad": "x" * 5000}

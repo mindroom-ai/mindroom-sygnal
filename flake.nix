@@ -25,6 +25,7 @@
         {
           default = pkgs.runCommandLocal "mindroom-sygnal" { } ''
             mkdir -p "$out"
+            cp ${./mindroom_privacy.py} "$out/mindroom_privacy.py"
             cp ${./mindroom_pushkin.py} "$out/mindroom_pushkin.py"
             cp ${./mindroom_fcm_pushkin.py} "$out/mindroom_fcm_pushkin.py"
             cp ${./mindroom_pushkin_loader.py} "$out/mindroom_pushkin_loader.py"
@@ -47,13 +48,14 @@
           package-contents = pkgs.runCommandLocal "check-mindroom-sygnal" { } ''
             pkg=${pkg}
             actual=$(cd "$pkg" && ls -A1 | LC_ALL=C sort)
-            expected=$(printf '%s\n' mindroom_fcm_pushkin.py mindroom_pushkin.py mindroom_pushkin_loader.py)
+            expected=$(printf '%s\n' mindroom_fcm_pushkin.py mindroom_privacy.py mindroom_pushkin.py mindroom_pushkin_loader.py)
             test "$actual" = "$expected"
             for f in $expected; do
               test -f "$pkg/$f"
             done
             test ! -e "$pkg/checks"
             test ! -e "$pkg/nixos-module.nix"
+            test ! -e "$pkg/test_mindroom_privacy.py"
             test ! -e "$pkg/test_mindroom_pushkin.py"
             test ! -e "$pkg/test_mindroom_fcm_pushkin.py"
             touch "$out"
@@ -113,6 +115,7 @@
                       image
                       autoStart
                       environment
+                      extraOptions
                       ports
                       volumes
                       ;
@@ -161,7 +164,14 @@
                   listenAddress = "127.0.0.2";
                   port = 5500;
                   logLevel = "DEBUG";
-                  xForwardedFor = false;
+                  xForwardedFor = true;
+                  accessLog = true;
+                  privacyFilter = false;
+                  metrics.prometheus = {
+                    enable = true;
+                    listenAddress = "::1";
+                    port = 8100;
+                  };
                   apns = {
                     enable = true;
                     appId = "chat.mindroom.app";

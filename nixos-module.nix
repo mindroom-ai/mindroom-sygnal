@@ -20,11 +20,11 @@ let
   apnsEnvFile = lib.escapeShellArg (toString cfg.apns.envFile);
   fcmServiceAccountFile = lib.escapeShellArg (toString cfg.fcm.serviceAccountFile);
 
-  formattedListenAddress =
-    if lib.hasInfix ":" cfg.listenAddress && !(lib.hasPrefix "[" cfg.listenAddress) then
-      "[${cfg.listenAddress}]"
-    else
-      cfg.listenAddress;
+  formatListenAddress =
+    address:
+    if lib.hasInfix ":" address && !(lib.hasPrefix "[" address) then "[${address}]" else address;
+  formattedListenAddress = formatListenAddress cfg.listenAddress;
+  formattedMetricsListenAddress = formatListenAddress cfg.metrics.prometheus.listenAddress;
 
   appLines =
     lib.optionals cfg.apns.enable [
@@ -52,20 +52,25 @@ let
         formatters:
           normal:
             format: "%(asctime)s [%(process)d] %(levelname)-5s %(name)s %(message)s"
+        ${lib.optionalString cfg.privacyFilter ''filters: {privacy: {"()": "mindroom_privacy.PrivacyScrubFilter"}}''}
         handlers:
           stderr:
             class: "logging.StreamHandler"
             formatter: "normal"
             stream: "ext://sys.stderr"
+            ${lib.optionalString cfg.privacyFilter ''filters: ["privacy"]''}
           stdout:
             class: "logging.StreamHandler"
             formatter: "normal"
             stream: "ext://sys.stdout"
+            ${lib.optionalString cfg.privacyFilter ''filters: ["privacy"]''}
+          ${lib.optionalString (!cfg.accessLog) ''"null": {class: "logging.NullHandler"}''}
         loggers:
+          ${lib.optionalString cfg.privacyFilter ''aioapns: {propagate: false, handlers: ["stderr"], level: "CRITICAL"}''}
           sygnal.access:
             propagate: false
-            handlers: ["stdout"]
-            level: ${builtins.toJSON cfg.logLevel}
+            handlers: ${builtins.toJSON [ (if cfg.accessLog then "stdout" else "null") ]}
+            level: ${builtins.toJSON (if cfg.accessLog then cfg.logLevel else "CRITICAL")}
           sygnal:
             propagate: false
             handlers: ["stderr"]
@@ -82,7 +87,9 @@ let
 
     metrics:
       prometheus:
-        enabled: false
+        enabled: ${lib.boolToString cfg.metrics.prometheus.enable}
+        ${lib.optionalString cfg.metrics.prometheus.enable ''address: "0.0.0.0"''}
+        ${lib.optionalString cfg.metrics.prometheus.enable "port: 8000"}
       opentracing:
         enabled: false
       sentry:
@@ -134,8 +141,21 @@ in
         "Pinned Sygnal v0.17.0 OCI image reference.";
     listenAddress = mkOpt types.str "127.0.0.1" "Host address to bind Sygnal's HTTP port on.";
     port = mkOpt types.port 5000 "Host port forwarded to Sygnal's container port 5000.";
-    logLevel = mkOpt types.str "INFO" "Python log level for Sygnal root and access loggers.";
-    xForwardedFor = mkOpt types.bool true "Whether Sygnal logs the X-Forwarded-For client address.";
+    logLevel = mkOpt types.str "ERROR" "Python log level for Sygnal root and access loggers.";
+    xForwardedFor = mkOpt types.bool false "Whether Sygnal logs the X-Forwarded-For client address.";
+    accessLog =
+      mkOpt types.bool false
+        "Whether Sygnal emits HTTP access logs (sygnal.access). Disabled by default for privacy.";
+    privacyFilter =
+      mkOpt types.bool true
+        "Attach mindroom_privacy.PrivacyScrubFilter to Sygnal log handlers to strip tokens, Matrix IDs, and IP addresses.";
+    metrics.prometheus = {
+      enable = mkEnableOption "aggregate Prometheus metrics endpoint, published on host loopback by default (no user or device identifiers)";
+      listenAddress =
+        mkOpt types.str "127.0.0.1"
+          "Host address to bind Sygnal's Prometheus metrics port on.";
+      port = mkOpt types.port 8000 "Host port forwarded to Sygnal's container Prometheus port 8000.";
+    };
     extraRestartTriggers =
       mkOpt (types.listOf pathOrStr) [ ]
         "Additional restartTriggers for sygnal-setup and podman-sygnal (e.g., agenix .age files).";
@@ -257,13 +277,18 @@ in
     virtualisation.oci-containers.containers.sygnal = {
       image = cfg.image;
       autoStart = true;
+      # Keep Twisted's temporary request bodies off the container filesystem.
+      extraOptions = [ "--tmpfs=/tmp:rw,noexec,nosuid,size=64m" ];
       environment = {
         PYTHONUNBUFFERED = "1";
         PYTHONDONTWRITEBYTECODE = "1";
         PYTHONPATH = "/sygnal-addons";
         SYGNAL_CONF = "/sygnal/sygnal.yaml";
       };
-      ports = [ "${formattedListenAddress}:${toString cfg.port}:5000" ];
+      ports = [
+        "${formattedListenAddress}:${toString cfg.port}:5000"
+      ]
+      ++ lib.optional cfg.metrics.prometheus.enable "${formattedMetricsListenAddress}:${toString cfg.metrics.prometheus.port}:8000";
       volumes = [
         "/run/mindroom-sygnal:/sygnal:ro"
         "${cfg.package}:/sygnal-addons:ro"
