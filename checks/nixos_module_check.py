@@ -24,6 +24,7 @@ def _check_common(
     default_image: str,
     bash_bin: str,
     expected_port: str = "127.0.0.1:5000:5000",
+    expected_metrics_port: str | None = None,
 ) -> tuple[dict[str, Any], str, dict[str, Any]]:
     assert item["failedAssertions"] == [], f"{name}: {item['failedAssertions']}"
     assert item["podmanEnabled"] is True
@@ -40,7 +41,7 @@ def _check_common(
         "PYTHONPATH": "/sygnal-addons",
         "SYGNAL_CONF": "/sygnal/sygnal.yaml",
     }
-    assert container["ports"] == [expected_port]
+    assert container["ports"] == ([expected_port, expected_metrics_port] if expected_metrics_port else [expected_port])
     assert container["volumes"] == ["/run/mindroom-sygnal:/sygnal:ro", f"{pkg}:/sygnal-addons:ro"]
 
     setup = item["setup"]
@@ -53,6 +54,7 @@ def _check_common(
     assert setup["templatePath"] in setup["restartTriggers"]
     assert "install -d -m 0750 /run/mindroom-sygnal" in setup["script"]
     assert "rm -f /run/mindroom-sygnal/mindroom_*.py /run/sygnal/mindroom_*.py" in setup["script"]
+    assert "mindroom_privacy.py" not in setup["script"]
     assert "mindroom_pushkin.py" not in setup["script"]
     assert "mindroom_pushkin_loader.py" not in setup["script"]
     assert "mindroom_fcm_pushkin.py" not in setup["script"]
@@ -70,7 +72,9 @@ def _check_common(
     parsed = yaml.safe_load(Path(setup["templatePath"]).read_text())
     assert parsed["http"] == {"bind_addresses": ["0.0.0.0"], "port": 5000}
     assert parsed["metrics"] == {
-        "prometheus": {"enabled": False},
+        "prometheus": {"enabled": True, "address": "0.0.0.0", "port": 8000}
+        if expected_metrics_port
+        else {"enabled": False},
         "opentracing": {"enabled": False},
         "sentry": {"enabled": False},
     }
@@ -110,9 +114,13 @@ def _check_apns_and_fcm(
     assert 'grep -q "CHANGE_ME" /run/agenix/sygnal-env' in cond
     assert "[ -s /run/agenix/sygnal-fcm-service-account ]" in cond
     assert 'grep -q "CHANGE_ME" /run/agenix/sygnal-fcm-service-account' in cond
-    assert parsed["log"]["setup"]["root"]["level"] == "INFO"
-    assert parsed["log"]["setup"]["loggers"]["sygnal.access"]["level"] == "INFO"
-    assert parsed["log"]["access"]["x_forwarded_for"] is True
+    logging_setup = parsed["log"]["setup"]
+    assert logging_setup["root"]["level"] == "ERROR"
+    assert logging_setup["loggers"]["sygnal.access"] == {"propagate": False, "handlers": [], "level": "CRITICAL"}
+    assert logging_setup["filters"] == {"privacy": {"()": "mindroom_privacy.PrivacyScrubFilter"}}
+    for stream in ("stderr", "stdout"):
+        assert logging_setup["handlers"][stream]["filters"] == ["privacy"]
+    assert parsed["log"]["access"]["x_forwarded_for"] is False
     assert set(parsed["apps"].keys()) == {"chat.mindroom.app", "com.mindroom_ai.app"}
     assert parsed["apps"]["chat.mindroom.app"] == {
         "type": "mindroom_pushkin_loader.SafeApnsPushkin",
@@ -189,7 +197,7 @@ def _check_apns_variants_and_fcm(
     bash_bin: str,
     test_tmp: Path,
 ) -> None:
-    # 2. APNs-only (no envFile, custom port/logLevel/xForwardedFor, path with space).
+    # 2. APNs-only (no envFile, opt-in logging overrides and IPv6 metrics port, path with space).
     setup, cond, parsed = _check_common(
         "apnsOnly",
         data["apnsOnly"],
@@ -197,6 +205,7 @@ def _check_apns_variants_and_fcm(
         default_image=default_image,
         bash_bin=bash_bin,
         expected_port="127.0.0.2:5500:5000",
+        expected_metrics_port="[::1]:8100:8000",
     )
     assert "install -m 0400 '/run/secrets/apns key.p8' /run/mindroom-sygnal/sygnal-apns-key.p8" in setup["script"]
     assert "rm -f /run/mindroom-sygnal/sygnal-fcm-service-account.json" in setup["script"]
@@ -205,9 +214,13 @@ def _check_apns_variants_and_fcm(
     assert "[ -s '/run/secrets/apns key.p8' ]" in cond
     assert "SYGNAL_APNS_KEY_ID" not in cond
     assert "fcm" not in cond
-    assert parsed["log"]["setup"]["root"]["level"] == "DEBUG"
-    assert parsed["log"]["setup"]["loggers"]["sygnal.access"]["level"] == "DEBUG"
-    assert parsed["log"]["access"]["x_forwarded_for"] is False
+    logging_setup = parsed["log"]["setup"]
+    assert logging_setup["root"]["level"] == "DEBUG"
+    assert logging_setup["loggers"]["sygnal.access"] == {"propagate": False, "handlers": ["stdout"], "level": "DEBUG"}
+    assert "filters" not in logging_setup
+    for stream in ("stderr", "stdout"):
+        assert "filters" not in logging_setup["handlers"][stream]
+    assert parsed["log"]["access"]["x_forwarded_for"] is True
     assert set(parsed["apps"].keys()) == {"chat.mindroom.app"}
     assert parsed["apps"]["chat.mindroom.app"] == {
         "type": "mindroom_pushkin_loader.SafeApnsPushkin",

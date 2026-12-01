@@ -23,8 +23,8 @@ import unittest
 from typing import TYPE_CHECKING, Any
 from unittest.mock import MagicMock, patch
 
-from sygnal.exceptions import PushkinSetupException
-from sygnal.gcmpushkin import MAX_FIREBASE_MESSAGE_SIZE, GcmPushkin
+from sygnal.exceptions import NotificationDispatchException, PushkinSetupException
+from sygnal.gcmpushkin import MAX_FIREBASE_MESSAGE_SIZE, MAX_TRIES, GcmPushkin
 from sygnal.notifications import Notification, NotificationContext
 from sygnal.sygnal import CONFIG_DEFAULTS, Sygnal, merge_left_with_defaults
 from twisted.internet.defer import ensureDeferred
@@ -495,6 +495,85 @@ class MindroomFcmPushkinTestCase(unittest.IsolatedAsyncioTestCase):
         bad_raw["devices"][0]["data"] = {"default_payload": "not-a-dict"}
         self.assertEqual(await self._dispatch(bad_raw), ["fcm-device-token-123"])
         self.assertEqual(self.sent_requests, [])
+
+    async def test_push_metrics_count_dispatches_not_retries_or_drops(self) -> None:
+        event = _msg("message")
+        badge = {"counts": {"unread": 1}, "devices": event["devices"]}
+        ring = _raw(content=_ring(self.now_ms), tweaks={"sound": "ring"})
+        with patch("mindroom_fcm_pushkin.record_push") as record:
+            for kind, raw in (("event", event), ("badge", badge), ("ring", ring)):
+                with self.subTest(kind=kind):
+                    await self._send_one(raw)
+                    record.assert_called_once_with("android", raw["devices"][0]["pushkey"], kind)
+                    record.reset_mock()
+
+            responses = iter((503, 200))
+            self.response_handler = lambda _: _FakeHttpResponse(next(responses), headers={b"retry-after": [b"1"]})
+            self.sent_requests.clear()
+            await self._dispatch(ring, advance=[1])
+            self.assertEqual(len(self.sent_requests), 2)
+            record.assert_called_once_with("android", ring["devices"][0]["pushkey"], "ring")
+            record.reset_mock()
+
+            self.sent_requests.clear()
+            await self._dispatch(_raw(event_type=_REDACTION_EVENT_TYPE))
+            await self._dispatch({"counts": {"unread": 0}, "devices": event["devices"]})
+            await self._dispatch(_raw(content=_ring(self.now_ms - 30_000), tweaks={"sound": "ring"}))
+            # Expire during auth, after payload build and the first expiry check.
+            with patch.object(mindroom_pushkin, "now_ms", side_effect=(self.now_ms, self.now_ms, self.now_ms + 30_000)):
+                await self._dispatch(_raw(content=_ring(self.now_ms), tweaks={"sound": "ring"}))
+            self.assertEqual(self.sent_requests, [])
+            record.assert_not_called()
+
+    async def test_fcm_error_and_attempt_logs_never_echo_identifiers(self) -> None:
+        raw = _msg("message")
+        pushkey = raw["devices"][0]["pushkey"]
+        response_marker = "private-response-fixture"
+        safe_body = {
+            "error": {
+                "status": "INVALID_ARGUMENT",
+                "details": [{"errorCode": "UNREGISTERED"}, {"errorCode": pushkey}, None],
+                "message": f"{response_marker} {pushkey} {raw['room_id']} {raw['event_id']}",
+            }
+        }
+        cases = (
+            (400, safe_body, "Invalid request", "HTTP 400"),
+            (401, {"error": {"status": pushkey, "details": safe_body}}, "Not authorised to push", "HTTP 401"),
+            (403, response_marker, "Sender ID mismatch", "HTTP 403"),
+            (404, safe_body, None, "FCM returned 404; rejecting unregistered pushkey"),
+        )
+        for status, body, error, expected_log in cases:
+            with self.subTest(status=status):
+                wire = json.dumps(body) if isinstance(body, dict) else body
+                self.response_handler = lambda _, st=status, text=wire: _FakeHttpResponse(st, text.encode())
+                with self.assertLogs("mindroom_fcm_pushkin", level="DEBUG") as captured:
+                    if error:
+                        with self.assertRaisesRegex(NotificationDispatchException, f"^{error}$"):
+                            await self._dispatch(raw)
+                    else:
+                        self.assertEqual(await self._dispatch(raw), [pushkey])
+                logged = "\n".join(captured.output)
+                self.assertIn("Sending FCM notification (attempt 0)", logged)
+                self.assertIn(expected_log, logged)
+                if status == 400:
+                    self.assertIn("INVALID_ARGUMENT", logged)
+                    self.assertIn("UNREGISTERED", logged)
+                for secret in (pushkey, raw["room_id"], raw["event_id"], response_marker, wire):
+                    self.assertNotIn(secret, logged)
+
+    async def test_fcm_retry_exhaustion_log_is_identifier_free(self) -> None:
+        raw = _msg("message")
+        self.response_handler = lambda _: _FakeHttpResponse(503, b"private-retry-response", {b"retry-after": [b"1"]})
+        with self.assertLogs("mindroom_fcm_pushkin", level="DEBUG") as captured:
+            self.assertEqual(await self._dispatch(raw, advance=[1] * MAX_TRIES), [])
+        self.assertEqual(len(self.sent_requests), MAX_TRIES)
+        logged = "\n".join(captured.output)
+        self.assertIn(
+            f"WARNING:mindroom_fcm_pushkin:[req-fcm] Gave up retrying FCM notification after {MAX_TRIES} attempts",
+            logged,
+        )
+        for secret in (raw["devices"][0]["pushkey"], raw["room_id"], raw["event_id"], "private-retry-response"):
+            self.assertNotIn(secret, logged)
 
     async def test_fcm_call_rings_expiry_and_retries(self) -> None:
         voice = await self._send_one(

@@ -21,6 +21,7 @@ import logging
 from typing import TYPE_CHECKING, Any, AnyStr
 
 from sygnal.exceptions import (
+    NotificationDispatchException,
     NotificationQuotaDispatchException,
     PushkinSetupException,
     TemporaryNotificationDispatchException,
@@ -38,6 +39,7 @@ from sygnal.notifications import Device, Notification, NotificationContext
 from sygnal.utils import NotificationLoggerAdapter, twisted_sleep
 
 import mindroom_pushkin
+from mindroom_privacy import record_push
 from mindroom_pushkin import (
     CONTROL_CHARS_RE,
     LONE_SURROGATE_RE,
@@ -65,7 +67,9 @@ from mindroom_pushkin import (
 )
 
 if TYPE_CHECKING:
+    from opentracing import Span
     from sygnal.sygnal import Sygnal
+    from twisted.web.iweb import IResponse
 
 logger = logging.getLogger(__name__)
 
@@ -76,6 +80,46 @@ _FCM_ACCOUNT_KEY = "mindroom_account"
 _FCM_DEFAULT_TITLE = "MindRoom"
 _FCM_DEFAULT_BODY = "New message"
 _MAX_ACCOUNT_BYTES = 256
+_FCM_PERMANENT_FAILURES = {
+    400: "Invalid request",
+    401: "Not authorised to push",
+    403: "Sender ID mismatch",
+}
+# Closed enums: never log arbitrary strings from FCM's error payload, even from code fields.
+_FCM_ERROR_STATUSES = frozenset(
+    [
+        "OK",
+        "CANCELLED",
+        "UNKNOWN",
+        "INVALID_ARGUMENT",
+        "DEADLINE_EXCEEDED",
+        "NOT_FOUND",
+        "ALREADY_EXISTS",
+        "PERMISSION_DENIED",
+        "RESOURCE_EXHAUSTED",
+        "FAILED_PRECONDITION",
+        "ABORTED",
+        "OUT_OF_RANGE",
+        "UNIMPLEMENTED",
+        "INTERNAL",
+        "UNAVAILABLE",
+        "DATA_LOSS",
+        "UNAUTHENTICATED",
+    ]
+)
+_FCM_ERROR_CODES = frozenset(
+    [
+        "UNSPECIFIED_ERROR",
+        "INVALID_ARGUMENT",
+        "UNREGISTERED",
+        "SENDER_ID_MISMATCH",
+        "QUOTA_EXCEEDED",
+        "UNAVAILABLE",
+        "INTERNAL",
+        "THIRD_PARTY_AUTH_ERROR",
+        "APNS_AUTH_ERROR",
+    ]
+)
 _FCM_RESERVED_ANDROID_NOTIF_KEYS = (
     "title",
     "body",
@@ -110,6 +154,31 @@ _FCM_MEDIA_BODIES = {
     "m.audio": "Sent an audio message",
     "m.file": "Sent a file",
 }
+
+
+def _fcm_error_summary(response_text: str) -> str:
+    """Return a suffix containing only recognized FCM status/detail codes."""
+    try:
+        parsed = json.loads(response_text)
+    except (ValueError, RecursionError):
+        return ""
+    error = parsed.get("error") if isinstance(parsed, dict) else None
+    if not isinstance(error, dict):
+        return ""
+    status = error.get("status")
+    suffix = f" status={status}" if isinstance(status, str) and status in _FCM_ERROR_STATUSES else ""
+    details = error.get("details")
+    if isinstance(details, list):
+        codes = {
+            code
+            for detail in details
+            if isinstance(detail, dict)
+            and isinstance(code := detail.get("errorCode"), str)
+            and code in _FCM_ERROR_CODES
+        }
+        if codes:
+            suffix += f" errorCode={','.join(sorted(codes))}"
+    return suffix
 
 
 def _valid_mindroom_account(value: Any) -> str | None:
@@ -385,6 +454,23 @@ class MindroomFcmPushkin(GcmPushkin):
             return None
         return wire_body, expires_at
 
+    def _handle_v1_response(
+        self,
+        log: NotificationLoggerAdapter,
+        response: "IResponse",
+        response_text: str,
+        pushkeys: list[str],
+        span: "Span",
+    ) -> tuple[list[str], list[str]]:
+        if response.code == 404:
+            log.debug("FCM returned 404; rejecting unregistered pushkey")
+            return pushkeys, []
+        if response.code in _FCM_PERMANENT_FAILURES:
+            log.error("FCM returned HTTP %d%s", response.code, _fcm_error_summary(response_text))
+            raise NotificationDispatchException(_FCM_PERMANENT_FAILURES[response.code])
+        # Preserve upstream's Retry-After handling, span events and return values.
+        return super()._handle_v1_response(log, response, response_text, pushkeys, span)
+
     async def _dispatch_notification_unlimited(
         self, n: Notification, device: Device, context: NotificationContext
     ) -> list[str]:
@@ -437,13 +523,15 @@ class MindroomFcmPushkin(GcmPushkin):
                         }
                     }
 
-                log.info(
-                    "Sending (attempt %i) => %r room:%s, event:%s",
-                    retry_number,
-                    [pushkey],
-                    n.room_id,
-                    n.event_id,
-                )
+                if retry_number == 0:
+                    if expires_at is not None:
+                        kind = "ring"
+                    elif (isinstance(n.room_id, str) and n.room_id) or (isinstance(n.event_id, str) and n.event_id):
+                        kind = "event"
+                    else:
+                        kind = "badge"
+                    record_push("android", pushkey, kind)
+                log.debug("Sending FCM notification (attempt %i)", retry_number)
                 try:
                     with self.sygnal.tracer.start_span(
                         "gcm_dispatch_try",
@@ -474,6 +562,6 @@ class MindroomFcmPushkin(GcmPushkin):
                     span_parent.log_kv({"event": "temporary_fail", "retrying_in": retry_delay})
                     await twisted_sleep(retry_delay, twisted_reactor=self.sygnal.reactor)
 
-            log.info("Gave up retrying reg IDs: %r", [pushkey])
+            log.warning("Gave up retrying FCM notification after %d attempts", MAX_TRIES)
             span_parent.set_tag("gcm_num_failed", 0)
             return []

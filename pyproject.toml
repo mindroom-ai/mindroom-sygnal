@@ -47,6 +47,7 @@ ignore = [
 [tool.ruff.lint.isort]
 known-first-party = [
   "mindroom_fcm_pushkin",
+  "mindroom_privacy",
   "mindroom_pushkin",
   "mindroom_pushkin_loader",
 ]

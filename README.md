@@ -32,7 +32,7 @@ APNs and FCM HTTP v1 pushkin add-ons for [Sygnal](https://github.com/element-hq/
 
 ## Configuration & fallback
 
-Mount the directory containing `mindroom_pushkin.py`, `mindroom_fcm_pushkin.py`, and `mindroom_pushkin_loader.py` into the Sygnal `v0.17.0` container (e.g. `/sygnal:ro`), set `PYTHONPATH=/sygnal`, and configure the apps with the safe loaders:
+Mount the directory containing `mindroom_pushkin.py`, `mindroom_fcm_pushkin.py`, `mindroom_pushkin_loader.py`, and `mindroom_privacy.py` into the Sygnal `v0.17.0` container (e.g. `/sygnal:ro`), set `PYTHONPATH=/sygnal`, and configure the apps with the safe loaders:
 
 ```yaml
 apps:
@@ -51,7 +51,7 @@ apps:
 
 ## Nix flake
 
-`packages.<system>.default` builds a store directory containing `mindroom_pushkin.py`, `mindroom_fcm_pushkin.py`, and `mindroom_pushkin_loader.py` (`x86_64-linux`, `aarch64-linux`, `aarch64-darwin`, `x86_64-darwin`).
+`packages.<system>.default` builds a store directory containing `mindroom_pushkin.py`, `mindroom_fcm_pushkin.py`, `mindroom_pushkin_loader.py`, and `mindroom_privacy.py` (`x86_64-linux`, `aarch64-linux`, `aarch64-darwin`, `x86_64-darwin`).
 
 ## NixOS module
 
@@ -89,6 +89,12 @@ The module is secret-manager agnostic: pass runtime file paths (e.g. from agenix
 ```
 
 Enable `apns`, `fcm`, or both. When `apns.envFile` is omitted (`null`), `sygnal.yaml` is installed directly without running `envsubst` and `apns.keyId`, `apns.teamId`, `apns.topic`, and `apns.platform` must be set to literal values. After rotating secret files manually out of band, run `systemctl restart sygnal-setup.service podman-sygnal.service` to restage them.
+
+## Privacy, logging, and metrics
+
+The NixOS module defaults to `logLevel = "ERROR"`, `accessLog = false`, `xForwardedFor = false`, and `privacyFilter = true`. Both log handlers scrub recognized APNs/FCM tokens, auth tokens, Matrix IDs, and IP addresses from messages and tracebacks. If mounting the add-ons manually, attach `mindroom_privacy.PrivacyScrubFilter` to each output handler in `log.setup` to enable the same scrubbing. To temporarily see HTTP access logs on NixOS, opt in with `accessLog = true` and a `logLevel` of `"INFO"` or lower; keep the filter on.
+
+Set `services.mindroom-sygnal.metrics.prometheus.enable = true` to expose Prometheus metrics. The port is published only on localhost by default (`127.0.0.1:8000`); keep `listenAddress` on loopback unless you explicitly need a different bind address. The MindRoom pushkins expose `mindroom_sygnal_pushes_total` by platform and kind (`event`, `badge`, `ring`), once per dispatch regardless of retries, not a delivery receipt. `mindroom_sygnal_active_devices` estimates distinct push registrations per platform over rolling `24h` and `7d` windows. It holds only ephemeral keyed digests and last-seen times in process RAM (up to 100,000 entries per platform), and resets on restart. Scrapes expose only aggregate counts, never pushkeys or digests. The endpoint is disabled by default; stock fallback pushkins do not contribute to these MindRoom metrics.
 
 ## Testing
 

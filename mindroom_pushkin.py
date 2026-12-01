@@ -29,6 +29,8 @@ from sygnal.apnspushkin import ApnsPushkin
 from sygnal.notifications import Device, Notification
 from sygnal.utils import NotificationLoggerAdapter
 
+from mindroom_privacy import record_push
+
 if TYPE_CHECKING:
     from sygnal.sygnal import Sygnal
 
@@ -462,6 +464,7 @@ class MindroomApnsPushkin(ApnsPushkin):
             weakref.WeakKeyDictionary()
         )
         self._request_deadlines: dict[str, int] = {}
+        self._counted_dispatches: weakref.WeakSet[NotificationLoggerAdapter] = weakref.WeakSet()
 
     @staticmethod
     def _sanitize_event_alert(n: Notification, payload: dict[str, Any], aps: dict[str, Any]) -> None:
@@ -644,13 +647,29 @@ class MindroomApnsPushkin(ApnsPushkin):
         notif_id: str,
     ) -> list[str]:
         expires_at = self._dispatch_deadlines.get(log)
-        if expires_at is None:
-            return await super()._dispatch_request(log, span, device, shaved_payload, prio, notif_id)
-
-        if expires_at <= now_ms():
+        if expires_at is not None and expires_at <= now_ms():
             log.info("Dropping expired ring notification (expires_at=%d)", expires_at)
             span.log_kv({"event": "mindroom_ring_expired"})
             return []
+
+        # Sygnal reuses this adapter for each attempt of a single device dispatch.
+        if log not in self._counted_dispatches:
+            self._counted_dispatches.add(log)
+            aps = shaved_payload.get("aps")
+            if expires_at is not None or RING_PAYLOAD_KEY in shaved_payload:
+                kind = "ring"
+            elif (
+                shaved_payload.get("room_id")
+                or shaved_payload.get("event_id")
+                or (isinstance(aps, dict) and "alert" in aps)
+            ):
+                kind = "event"
+            else:
+                kind = "badge"
+            record_push("ios", device.pushkey, kind)
+
+        if expires_at is None:
+            return await super()._dispatch_request(log, span, device, shaved_payload, prio, notif_id)
 
         self._request_deadlines[notif_id] = expires_at
         try:
