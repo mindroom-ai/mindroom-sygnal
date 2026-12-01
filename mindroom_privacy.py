@@ -37,7 +37,7 @@ if TYPE_CHECKING:
 
 # Stock GcmPushkin appends the upstream response repr after this marker.
 _UPSTREAM_ERROR_BODY = re.compile(r"""(?<![A-Za-z0-9_])Error:\s*['"].*""", re.DOTALL)
-_MATRIX_SERVER = r"(?:[A-Za-z0-9.-]+\.[A-Za-z]{2,}|localhost(?![\w-]|\.\w))(?::\d+)?"
+_MATRIX_SERVER = r"[A-Za-z0-9-]+(?:\.[A-Za-z0-9-]+)*(?::\d+)?"
 _REDACTIONS = tuple(
     (re.compile(pattern), replacement)
     for pattern, replacement in (
@@ -52,7 +52,7 @@ _REDACTIONS = tuple(
         (r"![A-Za-z0-9._=/-]{6,}(?::[A-Za-z0-9.-]+(?::\d+)?)?", "[redacted-room]"),
         (r"\$[A-Za-z0-9._=+/-]{12,}(?::[A-Za-z0-9.-]+(?::\d+)?)?", "[redacted-event]"),
         (rf"@[A-Za-z0-9._=+/-]+:{_MATRIX_SERVER}", "[redacted-user]"),
-        (rf"#[A-Za-z0-9._=/-]+:{_MATRIX_SERVER}", "[redacted-alias]"),
+        (rf"#[A-Za-z0-9._=+/-]+:{_MATRIX_SERVER}", "[redacted-alias]"),
         (r"(?<![A-Za-z0-9_-])[A-Za-z0-9_-]{8,}:APA91b[A-Za-z0-9_-]{20,}", "[redacted-token]"),
         (r"(?<![A-Za-z0-9_-])[A-Za-z0-9_-]{16,}:[A-Za-z0-9_-]{64,}", "[redacted-token]"),
         (r"(?<![A-Za-z0-9_-])eyJ[A-Za-z0-9_-]{10,}\.[A-Za-z0-9_-]{10,}\.[A-Za-z0-9_-]{10,}", "[redacted-token]"),
@@ -88,8 +88,31 @@ def scrub_text(text: str) -> str:
     return _IP_CANDIDATES.sub(_redact_ip, text)
 
 
+_TWISTED_LOGGING_LOCK = threading.Lock()
+_twisted_logging_started = False
+
+
+def _disable_twisted_raw_stderr() -> None:
+    # Twice is not a no-op: Twisted 24.7.0 logs a warning on repeated begins.
+    global _twisted_logging_started
+    with _TWISTED_LOGGING_LOCK:
+        if _twisted_logging_started:
+            return
+        try:
+            from twisted.logger import globalLogBeginner
+        except ImportError:
+            return
+        # Sygnal starts its PythonLoggingObserver after constructing the filters.
+        globalLogBeginner.beginLoggingTo([], redirectStandardIO=False, discardBuffer=True)
+        _twisted_logging_started = True
+
+
 class PrivacyScrubFilter(logging.Filter):
     """Scrub formatted records and tracebacks at each logging output handler."""
+
+    def __init__(self, name: str = "") -> None:
+        super().__init__(name)
+        _disable_twisted_raw_stderr()
 
     def filter(self, record: logging.LogRecord) -> bool:
         try:

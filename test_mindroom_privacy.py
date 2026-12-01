@@ -80,6 +80,10 @@ class ScrubTextTestCase(unittest.TestCase):
         self.assertEqual(scrub_text("alice@example.test #fixture localhost"), "alice@example.test #fixture localhost")
         self.assertEqual(scrub_text("@+15551234567:example.org"), "[redacted-user]")
         self.assertEqual(
+            scrub_text("#c++:matrix.org @alice:matrix @alice:192.0.2.4 #room:localhost #room:192.0.2.4"),
+            "[redacted-alias] [redacted-user] [redacted-user] [redacted-alias] [redacted-alias]",
+        )
+        self.assertEqual(
             scrub_text(f"{_ROOM} {_EVENT} @test-user:example.test:8448 #fixture:example.test"),
             "[redacted-room] [redacted-event] [redacted-user] [redacted-alias]",
         )
@@ -189,6 +193,37 @@ log:
         self.assertIn("sygnal.apnspushkin APNs-ID:[redacted]", result.stderr)
         self.assertNotIn("192.0.2.5", result.stdout)
         self.assertNotIn("synthetic-token", result.stderr)
+
+    def test_twisted_critical_logs_only_once_through_the_filter(self) -> None:
+        result = subprocess.run(
+            [
+                sys.executable,
+                "-c",
+                """
+import logging.config
+from twisted.logger import Logger
+from twisted.python.log import PythonLoggingObserver
+
+config = {
+    "version": 1,
+    "filters": {"privacy": {"()": "mindroom_privacy.PrivacyScrubFilter"}},
+    "handlers": {"stderr": {"class": "logging.StreamHandler", "filters": ["privacy"]}},
+    "root": {"level": "WARNING", "handlers": ["stderr"]},
+    "disable_existing_loggers": False,
+}
+logging.config.dictConfig(config)
+PythonLoggingObserver().start()
+# A second filter initialization must not try to start Twisted logging again.
+logging.config.dictConfig(config)
+Logger().critical("review marker from 192.0.2.4")
+""",
+            ],
+            capture_output=True,
+            text=True,
+            check=True,
+        )
+        self.assertEqual(result.stdout, "")
+        self.assertEqual(result.stderr.splitlines(), ["review marker from [redacted-ip]"])
 
 
 class ActiveDevicesTestCase(unittest.TestCase):
