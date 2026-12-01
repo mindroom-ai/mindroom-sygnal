@@ -64,10 +64,12 @@ let
             formatter: "normal"
             stream: "ext://sys.stdout"
             ${lib.optionalString cfg.privacyFilter ''filters: ["privacy"]''}
+          ${lib.optionalString (!cfg.accessLog) ''"null": {class: "logging.NullHandler"}''}
         loggers:
+          ${lib.optionalString cfg.privacyFilter ''aioapns: {propagate: false, handlers: ["stderr"], level: "CRITICAL"}''}
           sygnal.access:
             propagate: false
-            handlers: ${builtins.toJSON (lib.optional cfg.accessLog "stdout")}
+            handlers: ${builtins.toJSON [ (if cfg.accessLog then "stdout" else "null") ]}
             level: ${builtins.toJSON (if cfg.accessLog then cfg.logLevel else "CRITICAL")}
           sygnal:
             propagate: false
@@ -275,6 +277,8 @@ in
     virtualisation.oci-containers.containers.sygnal = {
       image = cfg.image;
       autoStart = true;
+      # Keep Twisted's temporary request bodies off the container filesystem.
+      extraOptions = [ "--tmpfs=/tmp:rw,noexec,nosuid,size=64m" ];
       environment = {
         PYTHONUNBUFFERED = "1";
         PYTHONDONTWRITEBYTECODE = "1";

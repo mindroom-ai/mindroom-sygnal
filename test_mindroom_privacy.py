@@ -29,6 +29,7 @@ from mindroom_privacy import PrivacyScrubFilter, _ActiveDeviceCollector, _Active
 
 _HEX_TOKEN = "a0" * 32
 _B64_TOKEN = "U1lOVEhFVElDLVRPS0VOLUZPUi1SRURBQ1RJT04="
+_APNS_B64_TOKEN = "aB3+" * 10 + "Xy0="
 _FCM_TOKEN = "synthetic_key:APA91b" + "synthetic" * 4
 _JWT = "eyJSyntheticHeader.SyntheticPayload.SyntheticSignature"
 _ROOM = "!fixture-room:example.test:8448"
@@ -42,6 +43,8 @@ class ScrubTextTestCase(unittest.TestCase):
             (f"APNs-ID:{_B64_TOKEN}", "APNs-ID:[redacted]"),
             (f"APNs token {_B64_TOKEN}", "APNs token [redacted]"),
             (f"standalone '{_HEX_TOKEN.upper()}'", "standalone '[redacted-token]'"),
+            (f"standalone '{_APNS_B64_TOKEN}'", "standalone '[redacted-token]'"),
+            (f"prefix{_APNS_B64_TOKEN}=", f"prefix{_APNS_B64_TOKEN}="),
             (f"Reg IDs ['{_FCM_TOKEN}', 'synthetic']", "Reg IDs [redacted]"),
             (f"Reg ID ['{_FCM_TOKEN}']", "Reg IDs [redacted]"),
             (f"Reg ID '{_FCM_TOKEN}'", "Reg ID [redacted]"),
@@ -56,9 +59,21 @@ class ScrubTextTestCase(unittest.TestCase):
                 self.assertEqual(scrub_text(text), expected)
                 self.assertEqual(scrub_text(expected), expected)
 
+    def test_stock_gcm_error_response_is_redacted_in_full(self) -> None:
+        for quote in ("'", '"'):
+            with self.subTest(quote=quote):
+                text = f"400 from server. Error: {quote}opaque response\nprivate detail{quote}"
+                self.assertEqual(scrub_text(text), "400 from server. Error: [redacted]")
+        self.assertEqual(scrub_text("ValueError: no provider response"), "ValueError: no provider response")
+
     def test_matrix_identifiers(self) -> None:
         self.assertEqual(scrub_text("room:None, event:None"), "room:None, event:None")
         self.assertEqual(scrub_text("room:!short, event:$short"), "room:[redacted] event:[redacted]")
+        self.assertEqual(
+            scrub_text("@alice:localhost #fixture:localhost:8448 @alice:localhost.example.test"),
+            "[redacted-user] [redacted-alias] [redacted-user]",
+        )
+        self.assertEqual(scrub_text("alice@example.test #fixture localhost"), "alice@example.test #fixture localhost")
         self.assertEqual(
             scrub_text(f"{_ROOM} {_EVENT} @test-user:example.test:8448 #fixture:example.test"),
             "[redacted-room] [redacted-event] [redacted-user] [redacted-alias]",
@@ -85,6 +100,12 @@ class PrivacyScrubFilterTestCase(unittest.TestCase):
         adapter = NotificationLoggerAdapter(logger, {"request_id": "request-fixture"})
         adapter.error("room:%s event:%s Reg IDs %r", _ROOM, _EVENT, [_FCM_TOKEN])
         self.assertEqual(stream.getvalue(), "[request-fixture] room:[redacted] event:[redacted] Reg IDs [redacted]\n")
+
+    def test_unformattable_message_is_replaced_without_echoing_arguments(self) -> None:
+        record = logging.makeLogRecord({"msg": "failed %d", "args": (_B64_TOKEN,)})
+        self.assertTrue(PrivacyScrubFilter().filter(record))
+        self.assertEqual(record.args, ())
+        self.assertEqual(logging.Formatter().format(record), "[unformattable log record]")
 
     def test_exc_info_true_is_rendered_before_a_formatter_can_see_it(self) -> None:
         record = logging.makeLogRecord({"msg": "Bearer %s", "args": ("synthetic-password",), "exc_info": True})

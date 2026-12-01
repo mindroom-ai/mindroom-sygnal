@@ -656,7 +656,7 @@ class MindroomApnsPushkin(ApnsPushkin):
         if log not in self._counted_dispatches:
             self._counted_dispatches.add(log)
             aps = shaved_payload.get("aps")
-            if expires_at is not None or RING_PAYLOAD_KEY in shaved_payload:
+            if expires_at is not None:
                 kind = "ring"
             elif (
                 shaved_payload.get("room_id")

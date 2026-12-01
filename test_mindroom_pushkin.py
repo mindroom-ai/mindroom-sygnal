@@ -1890,6 +1890,15 @@ class MindroomApnsPushkinTestCase(unittest.IsolatedAsyncioTestCase):
             self.assertEqual(self.sent[APP_ID], [])
             record.assert_not_called()
 
+    async def test_caller_ring_field_event_id_only_is_counted_as_event(self) -> None:
+        caller_ring = {"expires_at": self.now_ms + 30_000}
+        raw = _raw(event_type=None, default_payload={RING_PAYLOAD_KEY: caller_ring})
+        with patch("mindroom_pushkin.record_push") as record:
+            payload = await self._send(raw)
+        self.assertIsNotNone(payload)
+        self.assertEqual(payload[RING_PAYLOAD_KEY], caller_ring)
+        record.assert_called_once_with("ios", raw["devices"][0]["pushkey"], "event")
+
     async def test_expiry_and_retries(self) -> None:
         # 1. Expired at payload build time -> returns None (skips truncation, no BodyTooLong)
         oversized = {"aps": {"sound": "default"}, "pad": "x" * 5000}

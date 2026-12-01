@@ -35,6 +35,9 @@ from prometheus_client.core import GaugeMetricFamily
 if TYPE_CHECKING:
     from collections.abc import Callable, Iterator
 
+# Stock GcmPushkin appends the upstream response repr after this marker.
+_UPSTREAM_ERROR_BODY = re.compile(r"""Error:\s*['"].*""", re.DOTALL)
+_MATRIX_SERVER = r"(?:[A-Za-z0-9.-]+\.[A-Za-z]{2,}|localhost(?![\w-]|\.\w))(?::\d+)?"
 _REDACTIONS = tuple(
     (re.compile(pattern), replacement)
     for pattern, replacement in (
@@ -48,11 +51,12 @@ _REDACTIONS = tuple(
         (r"(?<![\w.!@#$=+/-])(room|event):(?!None\b)\S+", r"\1:[redacted]"),
         (r"![A-Za-z0-9._=/-]{6,}(?::[A-Za-z0-9.-]+(?::\d+)?)?", "[redacted-room]"),
         (r"\$[A-Za-z0-9._=+/-]{12,}(?::[A-Za-z0-9.-]+(?::\d+)?)?", "[redacted-event]"),
-        (r"@[A-Za-z0-9._=/-]+:[A-Za-z0-9.-]+\.[A-Za-z]{2,}(?::\d+)?", "[redacted-user]"),
-        (r"#[A-Za-z0-9._=/-]+:[A-Za-z0-9.-]+\.[A-Za-z]{2,}(?::\d+)?", "[redacted-alias]"),
+        (rf"@[A-Za-z0-9._=/-]+:{_MATRIX_SERVER}", "[redacted-user]"),
+        (rf"#[A-Za-z0-9._=/-]+:{_MATRIX_SERVER}", "[redacted-alias]"),
         (r"(?<![A-Za-z0-9_-])[A-Za-z0-9_-]{8,}:APA91b[A-Za-z0-9_-]{20,}", "[redacted-token]"),
         (r"(?<![A-Za-z0-9_-])[A-Za-z0-9_-]{16,}:[A-Za-z0-9_-]{64,}", "[redacted-token]"),
         (r"(?<![A-Za-z0-9_-])eyJ[A-Za-z0-9_-]{10,}\.[A-Za-z0-9_-]{10,}\.[A-Za-z0-9_-]{10,}", "[redacted-token]"),
+        (r"(?<![A-Za-z0-9+/])[A-Za-z0-9+/]{43}=(?![A-Za-z0-9+/=])", "[redacted-token]"),
         (r"\b[0-9a-fA-F]{64,}\b", "[redacted-token]"),
     )
 )
@@ -78,6 +82,7 @@ def _redact_ip(match: re.Match[str]) -> str:
 
 def scrub_text(text: str) -> str:
     """Replace recognizable tokens and network/Matrix identifiers in log text."""
+    text = _UPSTREAM_ERROR_BODY.sub("Error: [redacted]", text)
     for pattern, replacement in _REDACTIONS:
         text = pattern.sub(replacement, text)
     return _IP_CANDIDATES.sub(_redact_ip, text)
@@ -87,7 +92,11 @@ class PrivacyScrubFilter(logging.Filter):
     """Scrub formatted records and tracebacks at each logging output handler."""
 
     def filter(self, record: logging.LogRecord) -> bool:
-        record.msg = scrub_text(record.getMessage())
+        try:
+            message = record.getMessage()
+        except Exception:
+            message = "[unformattable log record]"
+        record.msg = scrub_text(message)
         record.args = ()
         if record.exc_info:
             exc_info = sys.exc_info() if record.exc_info is True else record.exc_info

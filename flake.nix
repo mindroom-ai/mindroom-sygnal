@@ -115,6 +115,7 @@
                       image
                       autoStart
                       environment
+                      extraOptions
                       ports
                       volumes
                       ;

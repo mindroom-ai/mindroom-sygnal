@@ -41,6 +41,7 @@ def _check_common(
         "PYTHONPATH": "/sygnal-addons",
         "SYGNAL_CONF": "/sygnal/sygnal.yaml",
     }
+    assert "--tmpfs=/tmp:rw,noexec,nosuid,size=64m" in container["extraOptions"]
     assert container["ports"] == ([expected_port, expected_metrics_port] if expected_metrics_port else [expected_port])
     assert container["volumes"] == ["/run/mindroom-sygnal:/sygnal:ro", f"{pkg}:/sygnal-addons:ro"]
 
@@ -116,7 +117,9 @@ def _check_apns_and_fcm(
     assert 'grep -q "CHANGE_ME" /run/agenix/sygnal-fcm-service-account' in cond
     logging_setup = parsed["log"]["setup"]
     assert logging_setup["root"]["level"] == "ERROR"
-    assert logging_setup["loggers"]["sygnal.access"] == {"propagate": False, "handlers": [], "level": "CRITICAL"}
+    assert logging_setup["handlers"]["null"] == {"class": "logging.NullHandler"}
+    assert logging_setup["loggers"]["sygnal.access"] == {"propagate": False, "handlers": ["null"], "level": "CRITICAL"}
+    assert logging_setup["loggers"]["aioapns"] == {"propagate": False, "handlers": ["stderr"], "level": "CRITICAL"}
     assert logging_setup["filters"] == {"privacy": {"()": "mindroom_privacy.PrivacyScrubFilter"}}
     for stream in ("stderr", "stdout"):
         assert logging_setup["handlers"][stream]["filters"] == ["privacy"]
@@ -217,6 +220,8 @@ def _check_apns_variants_and_fcm(
     logging_setup = parsed["log"]["setup"]
     assert logging_setup["root"]["level"] == "DEBUG"
     assert logging_setup["loggers"]["sygnal.access"] == {"propagate": False, "handlers": ["stdout"], "level": "DEBUG"}
+    assert "aioapns" not in logging_setup["loggers"]
+    assert "null" not in logging_setup["handlers"]
     assert "filters" not in logging_setup
     for stream in ("stderr", "stdout"):
         assert "filters" not in logging_setup["handlers"][stream]
